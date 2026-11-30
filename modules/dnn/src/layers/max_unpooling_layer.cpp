@@ -44,6 +44,12 @@ public:
                backendId == DNN_BACKEND_INFERENCE_ENGINE_NGRAPH;
     }
 
+    bool dynamicOutputShapes() const CV_OVERRIDE
+    {
+        // the output size depends on the values of the output_shape input
+        return this->inputs.size() == 3;
+    }
+
     bool getMemoryShapes(const std::vector<MatShape> &inputs,
                          const int requiredOutputs,
                          std::vector<MatShape> &outputs,
@@ -52,15 +58,10 @@ public:
         CV_Assert(inputs.size() == 2 || inputs.size() == 3);
         CV_Assert(total(inputs[0]) == total(inputs[1]));
 
-        MatShape outShape;
-        if (inputs.size() == 2)
-        {
-            outShape = inputs[0];
-            outShape[2] = (outShape[2] - 1) * poolStride.height + poolKernel.height - 2 * poolPad.height;
-            outShape[3] = (outShape[3] - 1) * poolStride.width + poolKernel.width - 2 * poolPad.width;
-        }
-        else
-            outShape = inputs[2];
+        // with the ONNX output_shape input, forward() sets the output size from its values
+        MatShape outShape = inputs[0];
+        outShape[2] = (outShape[2] - 1) * poolStride.height + poolKernel.height - 2 * poolPad.height;
+        outShape[3] = (outShape[3] - 1) * poolStride.width + poolKernel.width - 2 * poolPad.width;
 
         outputs.clear();
         outputs.push_back(outShape);
@@ -86,13 +87,16 @@ public:
         CV_TRACE_FUNCTION();
         CV_TRACE_ARG_VALUE(name, "name", name.c_str());
 
-        std::vector<Mat> inputs, outputs;
+        std::vector<Mat> inputs;
         inputs_arr.getMatVector(inputs);
-        outputs_arr.getMatVector(outputs);
+        std::vector<Mat>& outputs = outputs_arr.getMatVecRef();
 
         CV_Assert(inputs.size() == 2 || inputs.size() == 3);
         Mat& input = inputs[0];
         Mat& indices = inputs[1];
+
+        if (inputs.size() == 3)
+            outputs[0].fit(tensorToShape(inputs[2]), input.type());
 
         if (indices.depth() == CV_32S)
             typeDispatch<int32_t>(input.type(), input, indices, outputs);
@@ -145,7 +149,11 @@ public:
             Mat& outBlob = outputs[i_n];
             outBlob.setTo(0);
             CV_Assert(input.size[1] == outBlob.size[1]);
-            int outPlaneTotal = outBlob.size[2]*outBlob.size[3];
+            // indices point into the unpooled plane; output_shape may add zeros at the bottom and right
+            int unpoolH = (input.size[2] - 1) * poolStride.height + poolKernel.height - 2 * poolPad.height;
+            int unpoolW = (input.size[3] - 1) * poolStride.width + poolKernel.width - 2 * poolPad.width;
+            CV_Assert(unpoolH <= outBlob.size[2] && unpoolW <= outBlob.size[3]);
+            int outPlaneTotal = unpoolH*unpoolW;
 
             for (int i_c = 0; i_c < input.size[1]; i_c++)
             {
@@ -168,7 +176,7 @@ public:
                         CV_LOG_ERROR(NULL, "outBlob=" << outBlob.size);
                         CV_Assert(0 <= index && index < outPlaneTotal);
                     }
-                    outptr[index] = inptr[i_wh];
+                    outptr[(index / unpoolW) * outBlob.size[3] + index % unpoolW] = inptr[i_wh];
                 }
             }
         }
