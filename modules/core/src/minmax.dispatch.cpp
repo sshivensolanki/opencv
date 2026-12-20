@@ -523,27 +523,38 @@ struct reduceMinMaxImpl
 
         const size_t mid_step = src.total(axis + 1);
 
-        for (size_t outer = 0; outer < outer_size; ++outer)
+        // Each position after the axis is independent, so split them into blocks to run in parallel.
+        const size_t block = std::min(mid_step, (size_t)1024);
+        const size_t nblocks = block ? (mid_step + block - 1) / block : 0;
+
+        cv::parallel_for_(cv::Range(0, (int)(outer_size * nblocks)), [&](const cv::Range& range)
         {
-            const size_t outer_offset = outer * outer_step;
-            const size_t dst_offset = outer * dst_step;
-            for (size_t mid = 0; mid != mid_size; ++mid)
+            for (int i = range.start; i < range.end; ++i)
             {
-                const size_t src_offset = outer_offset + mid * mid_step;
-                for (size_t inner = 0; inner < mid_step; inner++)
+                const size_t outer = i / nblocks;
+                const size_t inner_start = (i % nblocks) * block;
+                const size_t inner_end = std::min(inner_start + block, mid_step);
+
+                const size_t outer_offset = outer * outer_step;
+                const size_t dst_offset = outer * dst_step;
+                for (size_t mid = 0; mid != mid_size; ++mid)
                 {
-                    int32_t& index = dst_ptr[dst_offset + inner];
-
-                    const size_t prev = outer_offset + index * mid_step + inner;
-                    const size_t curr = src_offset + inner;
-
-                    if (cmp(src_ptr[curr], src_ptr[prev]))
+                    const size_t src_offset = outer_offset + mid * mid_step;
+                    for (size_t inner = inner_start; inner < inner_end; inner++)
                     {
-                        index = static_cast<int32_t>(mid);
+                        int32_t& index = dst_ptr[dst_offset + inner];
+
+                        const size_t prev = outer_offset + index * mid_step + inner;
+                        const size_t curr = src_offset + inner;
+
+                        if (cmp(src_ptr[curr], src_ptr[prev]))
+                        {
+                            index = static_cast<int32_t>(mid);
+                        }
                     }
                 }
             }
-        }
+        }, src.total()/(double)(1<<16));
     }
 };
 

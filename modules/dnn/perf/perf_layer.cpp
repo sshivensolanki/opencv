@@ -1441,4 +1441,34 @@ INSTANTIATE_TEST_CASE_P(/**/, Layer_MatMulNBits, Combine(
     Values(1, 16, 128),
     Values("4bit", "4bit_zp", "8bit")));
 
+// Per-pixel class selection, the usual last step of a segmentation network.
+typedef TestBaseWithParam<std::vector<int> > Layer_ArgMax;
+PERF_TEST_P_(Layer_ArgMax, argmax)
+{
+    Mat scores(GetParam(), CV_32F);
+    randn(scores, 0.f, 1.f);
+
+    LayerParams lp;
+    lp.set("op", "max");
+    lp.set("axis", 1);
+
+    Net net;
+    net.addLayerToPrev("argmax", "Arg", lp);
+    net.setInput(scores);
+    net.setPreferableBackend(DNN_BACKEND_OPENCV);
+    net.setPreferableTarget(DNN_TARGET_CPU);
+    net.forward();
+
+    TEST_CYCLE()
+    {
+        net.forward();
+    }
+    SANITY_CHECK_NOTHING();
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_ArgMax, Values(
+    std::vector<int>({1, 21, 128, 128}),
+    std::vector<int>({1, 21, 512, 512}),
+    std::vector<int>({1, 19, 1024, 2048})));
+
 } // namespace
